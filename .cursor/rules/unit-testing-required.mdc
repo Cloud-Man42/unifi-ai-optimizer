@@ -1,0 +1,13 @@
+---
+description: Require unit tests for every new feature or behavior change
+alwaysApply: true
+---
+
+# Unit Testing Requirements
+
+- Add or update unit tests for every new feature, behavior change, bug fix, and safety gate.
+- Cover both positive and negative cases, including validation errors, dependency failures, unavailable external services, and authorization or approval boundaries.
+- For backend changes, prefer pytest with FastAPI dependency overrides to isolate external systems and clear overrides after each test.
+- For frontend changes, prefer Vitest and user-centric assertions; mock network calls and avoid tests that depend on a running backend.
+- Run the relevant unit test suites before finishing work and report the command and result.
+- Do not enable UniFi write actions without tests for approval, backup, rollback, and failure handling.

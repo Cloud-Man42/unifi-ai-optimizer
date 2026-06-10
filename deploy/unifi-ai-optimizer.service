@@ -1,0 +1,15 @@
+[Unit]
+Description=UniFi AI Optimizer
+After=network.target
+
+[Service]
+Type=simple
+# Update paths to match your install location before enabling this unit.
+WorkingDirectory=/opt/unifi-ai-optimizer
+EnvironmentFile=/opt/unifi-ai-optimizer/.env
+ExecStart=/opt/unifi-ai-optimizer/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8080 --ssl-keyfile /opt/unifi-ai-optimizer/certs/unifi-ai-optimizer.key --ssl-certfile /opt/unifi-ai-optimizer/certs/unifi-ai-optimizer.crt
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

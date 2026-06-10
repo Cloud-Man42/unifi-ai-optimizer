@@ -1,0 +1,399 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import { App } from "../App";
+import type { ApiClient } from "../apiClient";
+
+const defaultController = {
+  id: "default",
+  name: "Default UniFi Controller",
+  base_url: "https://controller:8443",
+  site: "default",
+  verify_ssl: false,
+  mock_mode: false,
+  enabled: true,
+  created_at: "2026-06-09T10:00:00Z",
+  updated_at: "2026-06-09T10:00:00Z"
+};
+
+function makeClient(overrides: Partial<ApiClient> = {}): ApiClient {
+  return {
+    getHealth: vi.fn().mockResolvedValue({
+      status: "ok",
+      mock_mode: false,
+      unifi_reachable: true
+    }),
+    listControllers: vi.fn().mockResolvedValue([defaultController]),
+    addController: vi.fn(),
+    updateController: vi.fn(),
+    deleteController: vi.fn(),
+    getControllerAccessPoints: vi.fn().mockResolvedValue({
+      source: "live",
+      count: 2,
+      items: []
+    }),
+    analyzeController: vi.fn().mockResolvedValue({
+      analyzed_at: "2026-06-09T10:00:00Z",
+      source: "live",
+      rules_evaluated: ["ap_offline"],
+      recommendations: [
+        {
+          id: "rec-1",
+          rule_id: "ap_offline",
+          severity: "critical",
+          affected_device: "AP-Storage",
+          finding: "AP is offline",
+          reasoning: "State is offline",
+          recommended_action: "Check PoE",
+          risk_level: "low",
+          confidence_score: 0.98,
+          approval_required: true,
+          rollback_hint: "No rollback",
+          evidence: {},
+          created_at: "2026-06-09T10:00:00Z"
+        }
+      ]
+    }),
+    analyzeAll: vi.fn(),
+    proposeAction: vi.fn().mockResolvedValue({
+      id: "proposal-1",
+      recommendation_id: "rec-1",
+      status: "pending_approval",
+      controller_id: "default",
+      action_type: "set_2g_channel_width_20",
+      proposed_action: "Set 2.4GHz to 20MHz",
+      affected_device: "AP-Storage",
+      approval_required: true
+    }),
+    approveAction: vi.fn().mockResolvedValue({
+      id: "proposal-1",
+      recommendation_id: "rec-1",
+      status: "approved",
+      controller_id: "default",
+      action_type: "set_2g_channel_width_20",
+      proposed_action: "Set 2.4GHz to 20MHz",
+      affected_device: "AP-Storage",
+      approval_required: true
+    }),
+    executeAction: vi.fn().mockResolvedValue({
+      status: "executed",
+      message: "Action executed",
+      proposal_id: "proposal-1",
+      backup_id: "backup-1"
+    }),
+    rollbackAction: vi.fn().mockResolvedValue({
+      status: "rolled_back",
+      message: "Rollback applied",
+      proposal_id: "proposal-1",
+      backup_id: "backup-1"
+    }),
+    explainRecommendation: vi.fn().mockResolvedValue({
+      recommendation_id: "rec-1",
+      provider: "ollama",
+      model: "qwen2.5:0.5b-instruct",
+      explanation: "This AP needs operator attention before any change."
+    }),
+    getControllerMonitoring: vi.fn().mockResolvedValue({
+      status: {
+        enabled: true,
+        interval_seconds: 60,
+        max_samples: 120,
+        last_poll_at: "2026-06-09T10:00:00Z",
+        next_poll_at: "2026-06-09T10:01:00Z",
+        controllers_tracked: 1
+      },
+      latest: {
+        controller_id: "default",
+        controller_name: "Default UniFi Controller",
+        collected_at: "2026-06-09T10:00:00Z",
+        total_clients: 12,
+        connected_aps: 2,
+        offline_aps: 1,
+        total_aps: 3,
+        avg_channel_util_pct: 45,
+        max_channel_util_pct: 72,
+        access_points: [
+          {
+            mac: "aa:bb:cc:dd:ee:01",
+            name: "AP-Lobby",
+            state: "connected",
+            client_count: 8,
+            radios: [{ band: "2.4GHz", channel: 6, utilization_pct: 72 }]
+          }
+        ]
+      },
+      history: []
+    }),
+    getControllerAIWatch: vi.fn().mockResolvedValue({
+      status: {
+        enabled: true,
+        ai_enabled: true,
+        active: true,
+        interval_seconds: 300,
+        max_samples: 48,
+        include_monitoring_trend: true,
+        trend_samples: 6,
+        include_rule_findings: true,
+        min_util_trigger: 0,
+        offline_trigger: true,
+        skip_if_unchanged: true,
+        temperature: 0.2,
+        max_tokens: 800,
+        last_eval_at: "2026-06-09T10:05:00Z",
+        next_eval_at: "2026-06-09T10:10:00Z",
+        controllers_tracked: 1
+      },
+      latest: {
+        id: "watch-1",
+        controller_id: "default",
+        controller_name: "Default UniFi Controller",
+        evaluated_at: "2026-06-09T10:05:00Z",
+        quality_score: 74,
+        overall_status: "degraded",
+        summary: "One offline AP and moderate channel utilization.",
+        concerns: [
+          {
+            severity: "high",
+            title: "Offline access point",
+            detail: "AP-Storage is offline."
+          }
+        ],
+        suggestions: ["Check PoE and uplink for AP-Storage."],
+        provider: "ollama",
+        model: "qwen2.5:0.5b-instruct",
+        skipped: false,
+        skip_reason: null,
+        metrics_snapshot: {}
+      },
+      history: []
+    }),
+    ...overrides
+  } as unknown as ApiClient;
+}
+
+describe("App", () => {
+  it("shows a simple guided layout with WLC, inventory, and performance suggestions", async () => {
+    const client = makeClient();
+
+    render(<App client={client} />);
+
+    expect(await screen.findByText("1")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Select WLC" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Add more WLCs" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Suggestions for better performance" })).toBeInTheDocument();
+    expect(await screen.findByText("live data")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "AP is offline" })).toBeInTheDocument();
+    expect(screen.getByText("Check PoE")).toBeInTheDocument();
+    expect(screen.getByText(/Requires approval before change/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "AI explanation" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Propose action" })).toBeInTheDocument();
+  });
+
+  it("adds a WLC using clear English form labels", async () => {
+    const branchController = { ...defaultController, id: "branch", name: "Branch WLC" };
+    const client = makeClient({
+      listControllers: vi
+        .fn()
+        .mockResolvedValueOnce([defaultController])
+        .mockResolvedValueOnce([defaultController, branchController]),
+      addController: vi.fn().mockResolvedValue(branchController)
+    });
+    const user = userEvent.setup();
+
+    render(<App client={client} />);
+
+    await screen.findByRole("button", { name: /Default UniFi Controller/ });
+    await user.type(screen.getByLabelText("WLC name"), "Branch WLC");
+    await user.clear(screen.getByLabelText("Controller URL"));
+    await user.type(screen.getByLabelText("Controller URL"), "https://branch:8443");
+    await user.type(screen.getByLabelText("Username"), "admin");
+    await user.type(screen.getByLabelText("Password"), "secret");
+    await user.click(screen.getByRole("button", { name: "Add WLC" }));
+
+    await waitFor(() => expect(client.addController).toHaveBeenCalled());
+    expect(client.addController).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Branch WLC",
+        base_url: "https://branch:8443",
+        username: "admin",
+        password: "secret"
+      })
+    );
+    expect(await screen.findByRole("button", { name: /Branch WLC/ })).toBeInTheDocument();
+  });
+
+  it("edits a saved WLC without requiring credentials again", async () => {
+    const branchController = { ...defaultController, id: "branch", name: "Branch WLC" };
+    const updatedController = { ...branchController, name: "Updated Branch", base_url: "https://updated:8443" };
+    const client = makeClient({
+      listControllers: vi
+        .fn()
+        .mockResolvedValueOnce([defaultController, branchController])
+        .mockResolvedValueOnce([defaultController, updatedController]),
+      updateController: vi.fn().mockResolvedValue(updatedController)
+    });
+    const user = userEvent.setup();
+
+    render(<App client={client} />);
+
+    await screen.findByRole("button", { name: /Branch WLC/ });
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.clear(screen.getByLabelText("WLC name"));
+    await user.type(screen.getByLabelText("WLC name"), "Updated Branch");
+    await user.clear(screen.getByLabelText("Controller URL"));
+    await user.type(screen.getByLabelText("Controller URL"), "https://updated:8443");
+    await user.click(screen.getByRole("button", { name: "Save WLC" }));
+
+    await waitFor(() => expect(client.updateController).toHaveBeenCalled());
+    expect(client.updateController).toHaveBeenCalledWith(
+      "branch",
+      expect.objectContaining({
+        name: "Updated Branch",
+        base_url: "https://updated:8443"
+      })
+    );
+    expect(client.updateController).toHaveBeenCalledWith(
+      "branch",
+      expect.not.objectContaining({
+        username: expect.any(String),
+        password: expect.any(String)
+      })
+    );
+  });
+
+  it("deletes a saved WLC after confirmation", async () => {
+    const branchController = { ...defaultController, id: "branch", name: "Branch WLC" };
+    const client = makeClient({
+      listControllers: vi
+        .fn()
+        .mockResolvedValueOnce([defaultController, branchController])
+        .mockResolvedValueOnce([defaultController]),
+      deleteController: vi.fn().mockResolvedValue(undefined)
+    });
+    const confirm = vi.spyOn(globalThis, "confirm").mockReturnValue(true);
+    const user = userEvent.setup();
+
+    try {
+      render(<App client={client} />);
+
+      await screen.findByRole("button", { name: /Branch WLC/ });
+      await user.click(screen.getByRole("button", { name: "Delete" }));
+
+      await waitFor(() => expect(client.deleteController).toHaveBeenCalledWith("branch"));
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Delete Branch WLC?"));
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it("does not render a language selector", async () => {
+    const client = makeClient();
+
+    render(<App client={client} />);
+
+    await screen.findByRole("heading", { name: "Select WLC" });
+    expect(screen.queryByLabelText("Language")).not.toBeInTheDocument();
+  });
+
+  it("does not render Swedish UI copy", async () => {
+    const branchController = { ...defaultController, id: "branch", name: "Branch WLC" };
+    const client = makeClient({
+      listControllers: vi
+        .fn()
+        .mockResolvedValueOnce([defaultController])
+        .mockResolvedValueOnce([defaultController, branchController]),
+      addController: vi.fn().mockResolvedValue(branchController)
+    });
+    const user = userEvent.setup();
+
+    render(<App client={client} />);
+
+    await screen.findByRole("heading", { name: "Select WLC" });
+    expect(screen.queryByText("Välj WLC")).not.toBeInTheDocument();
+    expect(screen.queryByText("Lägg till fler WLC:er")).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("WLC name"), "Branch WLC");
+    await user.clear(screen.getByLabelText("Controller URL"));
+    await user.type(screen.getByLabelText("Controller URL"), "https://branch:8443");
+    await user.type(screen.getByLabelText("Username"), "admin");
+    await user.type(screen.getByLabelText("Password"), "secret");
+    await user.click(screen.getByRole("button", { name: "Add WLC" }));
+
+    await waitFor(() => expect(client.addController).toHaveBeenCalled());
+    expect(client.addController).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Branch WLC",
+        base_url: "https://branch:8443",
+        username: "admin",
+        password: "secret"
+      })
+    );
+  });
+
+  it("renders controller errors in plain language", async () => {
+    const client = makeClient({
+      getControllerAccessPoints: vi.fn().mockRejectedValue(new Error("controller unavailable"))
+    });
+
+    render(<App client={client} />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("controller unavailable");
+  });
+
+  it("walks through propose approve execute and rollback", async () => {
+    const client = makeClient();
+    const user = userEvent.setup();
+
+    render(<App client={client} />);
+
+    await screen.findByRole("heading", { name: "AP is offline" });
+    await user.click(screen.getByRole("button", { name: "Propose action" }));
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    await user.click(await screen.findByRole("button", { name: "Run change" }));
+    await user.click(await screen.findByRole("button", { name: "Rollback" }));
+
+    expect(client.proposeAction).toHaveBeenCalledWith("rec-1", "default");
+    expect(client.approveAction).toHaveBeenCalledWith("proposal-1");
+    expect(client.executeAction).toHaveBeenCalledWith("proposal-1");
+    expect(client.rollbackAction).toHaveBeenCalledWith("proposal-1");
+  });
+
+  it("shows a local AI explanation for a recommendation", async () => {
+    const client = makeClient();
+    const user = userEvent.setup();
+
+    render(<App client={client} />);
+
+    await screen.findByRole("heading", { name: "AP is offline" });
+    await user.click(screen.getByRole("button", { name: "AI explanation" }));
+
+    expect(client.explainRecommendation).toHaveBeenCalledWith("rec-1");
+    expect(await screen.findByText("Local AI guidance")).toBeInTheDocument();
+    expect(screen.getByText("This AP needs operator attention before any change.")).toBeInTheDocument();
+    expect(screen.getByText("ollama / qwen2.5:0.5b-instruct")).toBeInTheDocument();
+  });
+
+  it("shows live monitoring metrics for the selected WLC", async () => {
+    const client = makeClient();
+
+    render(<App client={client} />);
+
+    expect(await screen.findByRole("region", { name: "Live monitoring" })).toBeInTheDocument();
+    expect(await screen.findByText("AP-Lobby")).toBeInTheDocument();
+    expect(screen.getAllByText("72%").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Avg channel util").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Peak channel util").length).toBeGreaterThan(0);
+  });
+
+  it("shows continuous AI quality watch for the selected WLC", async () => {
+    const client = makeClient();
+
+    render(<App client={client} />);
+
+    expect(await screen.findByRole("region", { name: "AI quality watch" })).toBeInTheDocument();
+    expect(await screen.findByText("One offline AP and moderate channel utilization.")).toBeInTheDocument();
+    expect(screen.getByText("Offline access point")).toBeInTheDocument();
+    expect(screen.getAllByText("Quality score").length).toBeGreaterThan(0);
+  });
+});
