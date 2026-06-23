@@ -10,11 +10,13 @@ from urllib.parse import urljoin
 import httpx
 
 from app.config import Settings
+from app.firmware_catalog import resolve_platform_code
 from app.mock_data import (
     get_mock_access_points,
     get_mock_alarms,
     get_mock_clients,
     get_mock_events,
+    get_mock_site_mgmt_settings,
     get_mock_sites,
     get_mock_wlans,
 )
@@ -59,6 +61,8 @@ class UniFiClientProtocol(Protocol):
 
     def get_access_points(self) -> list[AccessPoint]: ...
 
+    def get_site_mgmt_settings(self) -> dict[str, Any]: ...
+
     def get_clients(self) -> list[Client]: ...
 
     def get_wlans(self) -> list[WlanConfig]: ...
@@ -73,16 +77,10 @@ class UniFiClientProtocol(Protocol):
 
     def update_device_config(self, device_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
-
-def _parse_firmware_version(version: str) -> tuple[int, ...]:
-    parts: list[int] = []
-    for segment in version.split("."):
-        digits = "".join(c for c in segment if c.isdigit())
-        if digits:
-            parts.append(int(digits))
-    return tuple(parts) if parts else (0,)
+    def upgrade_device_external(self, mac: str, firmware_url: str) -> dict[str, Any]: ...
 
 
+from app.firmware_utils import compare_firmware
 def _normalize_state(raw: dict[str, Any]) -> DeviceState:
     state = raw.get("state", 0)
     if isinstance(state, int):
@@ -275,6 +273,14 @@ def _extract_radio_stats(device: dict[str, Any]) -> list[RadioStats]:
     return radios
 
 
+def _extract_device_ip(device: dict[str, Any]) -> str | None:
+    for key in ("ip", "connect_ip", "lan_ip"):
+        value = device.get(key)
+        if value:
+            return str(value)
+    return None
+
+
 def _normalize_access_point(device: dict[str, Any]) -> AccessPoint | None:
     if device.get("type") != "uap" and not device.get("model", "").startswith("U"):
         if "uap" not in str(device.get("model", "")).lower() and device.get("type") not in {
@@ -285,6 +291,8 @@ def _normalize_access_point(device: dict[str, Any]) -> AccessPoint | None:
     model = device.get("model") or "Unknown"
     if device.get("type") not in {"uap", None} and "ap" not in model.lower() and "u6" not in model.lower() and "uap" not in model.lower():
         return None
+    board_rev = device.get("board_rev")
+    platform_code = resolve_platform_code(model, str(board_rev) if board_rev else None)
     state = _normalize_state(device)
     return AccessPoint(
         mac=device.get("mac", "unknown"),
@@ -292,6 +300,8 @@ def _normalize_access_point(device: dict[str, Any]) -> AccessPoint | None:
         model=model,
         state=state,
         firmware=device.get("version") or device.get("fw_version") or "unknown",
+        platform_code=platform_code,
+        ip=_extract_device_ip(device),
         client_count=int(device.get("num_sta") or device.get("client_count") or 0),
         uptime_seconds=int(device.get("uptime") or 0) or None,
         health_score=float(device.get("satisfaction") or device.get("health") or 0) or None,
@@ -380,6 +390,9 @@ class MockUniFiClient:
     def get_access_points(self) -> list[AccessPoint]:
         return get_mock_access_points()
 
+    def get_site_mgmt_settings(self) -> dict[str, Any]:
+        return get_mock_site_mgmt_settings()
+
     def get_clients(self) -> list[Client]:
         return get_mock_clients()
 
@@ -402,6 +415,9 @@ class MockUniFiClient:
                     "_id": f"mock-{ap.mac.replace(':', '')}",
                     "mac": ap.mac,
                     "name": ap.name,
+                    "model": ap.model,
+                    "version": ap.firmware,
+                    "state": 1 if ap.state == DeviceState.CONNECTED else 0,
                     "radio_table": [
                         radio.model_dump(mode="json") | {
                             "name": f"wifi{idx}",
@@ -415,6 +431,9 @@ class MockUniFiClient:
 
     def update_device_config(self, device_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         return {"device_id": device_id, "mock_applied": True, "payload": payload}
+
+    def upgrade_device_external(self, mac: str, firmware_url: str) -> dict[str, Any]:
+        return {"result": "ok", "mac": mac, "url": firmware_url, "mock": True}
 
 
 class LegacyUniFiClient:
@@ -505,6 +524,26 @@ class LegacyUniFiClient:
                 aps.append(ap)
         return aps
 
+    def get_site_mgmt_settings(self) -> dict[str, Any]:
+        data = self._request("GET", self._site_path("rest/setting"))
+        settings_list = data.get("data", []) if isinstance(data, dict) else data
+        mgmt: dict[str, Any] | None = None
+        if isinstance(settings_list, list):
+            for item in settings_list:
+                if isinstance(item, dict) and item.get("key") == "mgmt":
+                    mgmt = item
+                    break
+        if mgmt is None:
+            raise UniFiError("Site management settings (mgmt) not found")
+
+        setting_id = mgmt.get("_id")
+        if setting_id:
+            detail = self._request("GET", self._site_path(f"rest/setting/mgmt/{setting_id}"))
+            detail_list = detail.get("data", []) if isinstance(detail, dict) else detail
+            if isinstance(detail_list, list) and detail_list and isinstance(detail_list[0], dict):
+                return detail_list[0]
+        return mgmt
+
     def get_device_config_by_mac(self, mac: str) -> dict[str, Any]:
         data = self._request("POST", self._site_path("stat/device"), json={"macs": [mac]})
         devices = data.get("data", []) if isinstance(data, dict) else data
@@ -515,6 +554,10 @@ class LegacyUniFiClient:
 
     def update_device_config(self, device_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self._request("PUT", self._site_path(f"rest/device/{device_id}"), json=payload)
+
+    def upgrade_device_external(self, mac: str, firmware_url: str) -> dict[str, Any]:
+        payload = {"cmd": "upgrade-external", "mac": mac, "url": firmware_url}
+        return self._request("POST", self._site_path("cmd/devmgr"), json=payload)
 
     def get_clients(self) -> list[Client]:
         data = self._request("GET", self._site_path("stat/sta"))
@@ -559,12 +602,3 @@ def create_unifi_client(settings: Settings) -> UniFiClientProtocol:
     return LegacyUniFiClient(settings)
 
 
-def compare_firmware(version: str, baseline: str) -> int:
-    """Return -1 if version < baseline, 0 if equal, 1 if greater."""
-    v = _parse_firmware_version(version)
-    b = _parse_firmware_version(baseline)
-    if v < b:
-        return -1
-    if v > b:
-        return 1
-    return 0

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -31,26 +31,36 @@ function makeClient(overrides: Partial<ApiClient> = {}): ApiClient {
     getControllerAccessPoints: vi.fn().mockResolvedValue({
       source: "live",
       count: 2,
-      items: []
+      items: [
+        {
+          mac: "aa:bb:cc:11:22:01",
+          name: "AP-Lobby",
+          model: "U6-Pro",
+          state: "connected",
+          firmware: "7.0.80",
+          platform_code: "UAP6",
+          client_count: 12
+        }
+      ]
     }),
     analyzeController: vi.fn().mockResolvedValue({
       analyzed_at: "2026-06-09T10:00:00Z",
       source: "live",
-      rules_evaluated: ["ap_offline"],
+      rules_evaluated: ["wide_2g_channel"],
       recommendations: [
         {
           id: "rec-1",
-          rule_id: "ap_offline",
-          severity: "critical",
-          affected_device: "AP-Storage",
-          finding: "AP is offline",
-          reasoning: "State is offline",
-          recommended_action: "Check PoE",
+          rule_id: "wide_2g_channel",
+          severity: "medium",
+          affected_device: "AP-Conference",
+          finding: "Wide 2.4 GHz channel",
+          reasoning: "40 MHz on 2.4 GHz increases interference",
+          recommended_action: "Set 2.4GHz to 20MHz",
           risk_level: "low",
-          confidence_score: 0.98,
+          confidence_score: 0.9,
           approval_required: true,
-          rollback_hint: "No rollback",
-          evidence: {},
+          rollback_hint: "Restore previous width",
+          evidence: { mac: "aa:bb:cc:11:22:02" },
           created_at: "2026-06-09T10:00:00Z"
         }
       ]
@@ -168,6 +178,65 @@ function makeClient(overrides: Partial<ApiClient> = {}): ApiClient {
       },
       history: []
     }),
+    getControllerFirmwareInventory: vi.fn().mockResolvedValue({
+      controller_id: "default",
+      source: "live",
+      upgrade_available_count: 1,
+      items: [
+        {
+          mac: "aa:bb:cc:11:22:01",
+          name: "AP-Lobby",
+          model: "U6-Pro",
+          state: "connected",
+          platform_code: "UAP6",
+          installed_firmware: "7.0.80",
+          latest_firmware: "7.0.80",
+          download_url: "https://fw-download.ubnt.com/data/unifi-firmware/mock-uap6.bin",
+          is_stale: false,
+          lookup_error: null,
+          upgrade_state: "up_to_date",
+          can_upgrade: false
+        },
+        {
+          mac: "aa:bb:cc:11:22:03",
+          name: "AP-Warehouse",
+          model: "U6-Mesh",
+          state: "connected",
+          platform_code: "UAM6",
+          installed_firmware: "6.5.55",
+          latest_firmware: "7.0.80",
+          download_url: "https://fw-download.ubnt.com/data/unifi-firmware/mock-uam6.bin",
+          is_stale: true,
+          lookup_error: null,
+          upgrade_state: "upgrade_available",
+          can_upgrade: true
+        }
+      ]
+    }),
+    getAutoUpgradeStatus: vi.fn().mockResolvedValue({
+      enabled: false,
+      active: false,
+      interval_seconds: 3600,
+      actions_enabled: false,
+      last_run_at: null,
+      next_run_at: null,
+      last_result: null,
+      last_error: null
+    }),
+    getApSshAccessStatus: vi.fn().mockResolvedValue({
+      controller_id: "default",
+      site: "default",
+      credentials_view_enabled: false,
+      ssh_enabled: true,
+      password_available: true,
+      password_changed_since_last: false,
+      username: "ubnt",
+      last_fetch_at: "2026-06-09T10:00:00Z",
+      password_hash_present: true
+    }),
+    getApSshAccess: vi.fn(),
+    upgradeSelectedFirmware: vi.fn(),
+    setAutoUpgradeMode: vi.fn(),
     ...overrides
   } as unknown as ApiClient;
 }
@@ -183,8 +252,12 @@ describe("App", () => {
     expect(screen.getByRole("heading", { name: "Add more WLCs" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Suggestions for better performance" })).toBeInTheDocument();
     expect(await screen.findByText("live data")).toBeInTheDocument();
-    expect(await screen.findByRole("heading", { name: "AP is offline" })).toBeInTheDocument();
-    expect(screen.getByText("Check PoE")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Access point inventory" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Auto upgrade mode")).toBeInTheDocument();
+    expect(screen.getByText("Upgrade available")).toBeInTheDocument();
+    expect(screen.getByText("Set 2.4GHz to 20MHz")).toBeInTheDocument();
+    expect(screen.getAllByText("AP-Lobby").length).toBeGreaterThan(0);
+    expect(screen.getByText("U6-Pro")).toBeInTheDocument();
     expect(screen.getByText(/Requires approval before change/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "AI explanation" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Propose action" })).toBeInTheDocument();
@@ -347,13 +420,15 @@ describe("App", () => {
 
     render(<App client={client} />);
 
-    await screen.findByRole("heading", { name: "AP is offline" });
+    await screen.findByRole("heading", { name: "Wide 2.4 GHz channel" });
     await user.click(screen.getByRole("button", { name: "Propose action" }));
     await user.click(await screen.findByRole("button", { name: "Approve" }));
     await user.click(await screen.findByRole("button", { name: "Run change" }));
     await user.click(await screen.findByRole("button", { name: "Rollback" }));
 
-    expect(client.proposeAction).toHaveBeenCalledWith("rec-1", "default");
+    expect(client.proposeAction).toHaveBeenCalledWith("rec-1", "default", "wide_2g_channel", {
+      mac: "aa:bb:cc:11:22:02"
+    });
     expect(client.approveAction).toHaveBeenCalledWith("proposal-1");
     expect(client.executeAction).toHaveBeenCalledWith("proposal-1");
     expect(client.rollbackAction).toHaveBeenCalledWith("proposal-1");
@@ -365,7 +440,7 @@ describe("App", () => {
 
     render(<App client={client} />);
 
-    await screen.findByRole("heading", { name: "AP is offline" });
+    await screen.findByRole("heading", { name: "Wide 2.4 GHz channel" });
     await user.click(screen.getByRole("button", { name: "AI explanation" }));
 
     expect(client.explainRecommendation).toHaveBeenCalledWith("rec-1");
@@ -379,8 +454,8 @@ describe("App", () => {
 
     render(<App client={client} />);
 
-    expect(await screen.findByRole("region", { name: "Live monitoring" })).toBeInTheDocument();
-    expect(await screen.findByText("AP-Lobby")).toBeInTheDocument();
+    const monitoringRegion = await screen.findByRole("region", { name: "Live monitoring" });
+    expect(await within(monitoringRegion).findByText("AP-Lobby")).toBeInTheDocument();
     expect(screen.getAllByText("72%").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Avg channel util").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Peak channel util").length).toBeGreaterThan(0);

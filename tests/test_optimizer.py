@@ -80,7 +80,11 @@ def test_rule_client_overload(aps, clients, events, settings):
 def test_rule_stale_firmware(aps, clients, events, settings):
     results = rule_stale_firmware(aps, clients, events, settings)
     assert any(r.rule_id == "stale_firmware" for r in results)
-    assert any("AP-Warehouse" in r.affected_device or "AP-Storage" in r.affected_device for r in results)
+    assert any("AP-Warehouse" in r.affected_device for r in results)
+    warehouse = next(r for r in results if "AP-Warehouse" in r.affected_device)
+    assert warehouse.evidence["latest_firmware"] == "7.0.80"
+    assert warehouse.evidence["download_url"]
+    assert warehouse.evidence["platform_code"] == "UAM6"
 
 
 def test_rule_weak_rssi_cluster(aps, clients, events, settings):

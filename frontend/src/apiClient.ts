@@ -14,8 +14,16 @@ import type {
   InventoryResponse,
   MonitoringLiveResponse,
   MonitoringStatus,
-  MultiControllerAnalysis
+  MultiControllerAnalysis,
+  AccessPoint,
+  ApFirmwareInventoryItem,
+  ApSshAccessStatus,
+  ApSshInventoryResponse,
+  AutoUpgradeStatus,
+  BulkFirmwareUpgradeResponse,
+  FirmwareInventoryResponse
 } from "./types";
+import { actionTypeForRule } from "./actionTypes";
 
 export class ApiError extends Error {
   constructor(
@@ -66,8 +74,8 @@ export class ApiClient {
     await this.deleteJson(`/controllers/${controllerId}`);
   }
 
-  async getControllerAccessPoints(controllerId: string): Promise<InventoryResponse> {
-    return this.getJson<InventoryResponse>(`/controllers/${controllerId}/inventory/aps`);
+  async getControllerAccessPoints(controllerId: string): Promise<InventoryResponse<AccessPoint>> {
+    return this.getJson<InventoryResponse<AccessPoint>>(`/controllers/${controllerId}/inventory/aps`);
   }
 
   async analyzeController(controllerId: string): Promise<AnalysisResult> {
@@ -78,12 +86,53 @@ export class ApiClient {
     return this.getJson<MultiControllerAnalysis>("/optimizer/analyze-all");
   }
 
-  async proposeAction(recommendationId: string, controllerId: string): Promise<ActionProposal> {
+  async getControllerFirmwareInventory(controllerId: string): Promise<FirmwareInventoryResponse> {
+    return this.getJson<FirmwareInventoryResponse>(`/controllers/${controllerId}/firmware/inventory`);
+  }
+
+  async upgradeSelectedFirmware(controllerId: string, macs: string[]): Promise<BulkFirmwareUpgradeResponse> {
+    return this.postJson<BulkFirmwareUpgradeResponse>("/firmware/upgrade-selected", {
+      controller_id: controllerId,
+      macs,
+      approved_by: "web-ui"
+    });
+  }
+
+  async getAutoUpgradeStatus(): Promise<AutoUpgradeStatus> {
+    return this.getJson<AutoUpgradeStatus>("/firmware/auto-upgrade/status");
+  }
+
+  async setAutoUpgradeMode(enabled: boolean): Promise<AutoUpgradeStatus> {
+    return this.postJson<AutoUpgradeStatus>("/firmware/auto-upgrade/mode", { enabled });
+  }
+
+  async getApSshAccessStatus(controllerId: string): Promise<ApSshAccessStatus> {
+    return this.getJson<ApSshAccessStatus>(
+      `/controllers/${controllerId}/inventory/aps/ssh-access/status`
+    );
+  }
+
+  async getApSshAccess(controllerId: string): Promise<ApSshInventoryResponse> {
+    return this.getJson<ApSshInventoryResponse>(
+      `/controllers/${controllerId}/inventory/aps/ssh-access`
+    );
+  }
+
+  async proposeAction(
+    recommendationId: string,
+    controllerId: string,
+    ruleId: string,
+    params: Record<string, unknown> = {}
+  ): Promise<ActionProposal> {
+    const actionType = actionTypeForRule(ruleId);
+    if (!actionType) {
+      throw new Error(`No automated action is available for rule '${ruleId}'`);
+    }
     return this.postJson<ActionProposal>("/actions/propose", {
       recommendation_id: recommendationId,
       controller_id: controllerId,
-      action_type: "set_2g_channel_width_20",
-      params: {}
+      action_type: actionType,
+      params
     });
   }
 

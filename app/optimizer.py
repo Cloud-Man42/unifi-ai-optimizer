@@ -20,7 +20,8 @@ from app.models import (
     RiskLevel,
     Severity,
 )
-from app.unifi_client import UniFiClientProtocol, compare_firmware
+from app.firmware_catalog import FirmwareCatalogError, get_firmware_catalog
+from app.firmware_utils import compare_firmware
 
 logger = logging.getLogger(__name__)
 
@@ -178,31 +179,81 @@ def rule_stale_firmware(
     settings: Settings,
 ) -> list[Recommendation]:
     results: list[Recommendation] = []
-    baseline = settings.optimizer_stale_firmware_baseline
+    catalog = get_firmware_catalog(settings)
     for ap in aps:
         if ap.state != DeviceState.CONNECTED:
             continue
-        if compare_firmware(ap.firmware, baseline) < 0:
+
+        if not ap.platform_code:
             results.append(
                 _make_recommendation(
-                    rule_id="stale_firmware",
-                    severity=Severity.MEDIUM,
+                    rule_id="unknown_firmware_model",
+                    severity=Severity.LOW,
                     affected_device=ap.name,
-                    finding=f"Outdated firmware ({ap.firmware}) on {ap.name}",
+                    finding=f"Unknown AP model for firmware lookup ({ap.model})",
                     reasoning=(
-                        f"AP {ap.name} runs firmware {ap.firmware}, below site baseline "
-                        f"{baseline}. Older firmware may lack security patches and RF improvements."
+                        f"AP {ap.name} has model '{ap.model}' which is not mapped to a Ubiquiti "
+                        "platform code. Firmware upgrade cannot be automated until the mapping is added."
                     ),
-                    recommended_action=(
-                        "Schedule firmware upgrade during maintenance window. "
-                        "Upgrade all APs in the site to maintain consistency."
-                    ),
-                    risk_level=RiskLevel.MEDIUM,
-                    confidence_score=0.85,
-                    rollback_hint="Downgrade firmware to previous version if upgrade causes issues.",
-                    evidence={"mac": ap.mac, "firmware": ap.firmware, "baseline": baseline},
+                    recommended_action="Add model mapping or upgrade firmware manually via UniFi controller.",
+                    risk_level=RiskLevel.LOW,
+                    confidence_score=0.6,
+                    rollback_hint="No automated rollback available for unknown models.",
+                    evidence={"mac": ap.mac, "model": ap.model, "firmware": ap.firmware},
                 )
             )
+            continue
+
+        latest_firmware = settings.optimizer_stale_firmware_baseline
+        download_url: str | None = None
+        lookup_error: str | None = None
+        try:
+            release = catalog.get_latest(ap.platform_code)
+            latest_firmware = release.version
+            download_url = release.download_url
+        except FirmwareCatalogError as exc:
+            lookup_error = str(exc)
+            is_stale, latest_firmware = catalog.is_stale(ap.firmware, ap.platform_code)
+            if not is_stale:
+                continue
+        else:
+            is_stale = compare_firmware(ap.firmware, latest_firmware) < 0
+            if not is_stale:
+                continue
+
+        results.append(
+            _make_recommendation(
+                rule_id="stale_firmware",
+                severity=Severity.MEDIUM,
+                affected_device=ap.name,
+                finding=f"Outdated firmware ({ap.firmware}) on {ap.name}",
+                reasoning=(
+                    f"AP {ap.name} ({ap.model}) runs firmware {ap.firmware}, below latest "
+                    f"{latest_firmware} for platform {ap.platform_code}. "
+                    "Older firmware may lack security patches and RF improvements."
+                ),
+                recommended_action=(
+                    f"Upgrade {ap.name} ({ap.model}) from {ap.firmware} to {latest_firmware} "
+                    "during a maintenance window."
+                ),
+                risk_level=RiskLevel.MEDIUM,
+                confidence_score=0.85 if download_url else 0.7,
+                rollback_hint=(
+                    "Firmware downgrade must be performed manually via the UniFi controller if "
+                    "the upgrade causes issues."
+                ),
+                evidence={
+                    "mac": ap.mac,
+                    "model": ap.model,
+                    "platform_code": ap.platform_code,
+                    "firmware": ap.firmware,
+                    "installed_firmware": ap.firmware,
+                    "latest_firmware": latest_firmware,
+                    "download_url": download_url,
+                    "lookup_error": lookup_error,
+                },
+            )
+        )
     return results
 
 

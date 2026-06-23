@@ -26,6 +26,9 @@ from app.models import (
     AIWatchLiveResponse,
     AIWatchStatus,
     AnalysisResult,
+    ApFirmwareStatus,
+    ApSshAccessStatus,
+    ApSshInventoryResponse,
     AppStatus,
     ApproveActionRequest,
     ControllerCreateRequest,
@@ -34,7 +37,13 @@ from app.models import (
     ControllerPublic,
     ControllerAIWatchResponse,
     ControllerUpdateRequest,
+    AutoUpgradeModeRequest,
+    AutoUpgradeStatus,
+    BulkFirmwareUpgradeRequest,
+    BulkFirmwareUpgradeResponse,
     ExecuteActionRequest,
+    FirmwareInventoryResponse,
+    FirmwareRelease,
     HealthStatus,
     InventoryResponse,
     MonitoringLiveResponse,
@@ -46,6 +55,10 @@ from app.models import (
 )
 from app.monitoring import monitoring_service
 from app.optimizer import OptimizerEngine
+from app.firmware_catalog import FirmwareCatalogError, get_firmware_catalog, resolve_platform_code
+from app.firmware_upgrade import auto_upgrade_service, build_firmware_inventory, upgrade_access_points
+from app.firmware_utils import compare_firmware
+from app.ap_ssh_access import fetch_ap_ssh_inventory, fetch_ap_ssh_status_from_mgmt
 from app.unifi_client import UniFiClientProtocol, UniFiError, create_unifi_client
 
 logger = logging.getLogger(__name__)
@@ -106,14 +119,18 @@ async def lifespan(app: FastAPI):
                 "actions_enabled": settings.actions_enabled,
                 "monitoring_enabled": settings.monitoring_enabled,
                 "ai_watch_enabled": settings.ai_watch_enabled,
+                "auto_upgrade_enabled": settings.auto_upgrade_enabled,
             }
         },
     )
     monitoring_service.set_default_client(client)
     ai_watch_service.set_default_client(client)
+    auto_upgrade_service.set_default_client(client)
     await monitoring_service.start(default_client=client)
     await ai_watch_service.start(default_client=client)
+    await auto_upgrade_service.start(settings)
     yield
+    await auto_upgrade_service.stop()
     await ai_watch_service.stop()
     await monitoring_service.stop()
     if not settings.unifi_mock_mode:
@@ -444,6 +461,214 @@ def inventory_aps(client=Depends(get_unifi_client)) -> InventoryResponse:
     except UniFiError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     return InventoryResponse(source=client.source, count=len(aps), items=aps)
+
+
+@app.get("/firmware/catalog", response_model=FirmwareRelease, tags=["firmware"])
+def firmware_catalog_lookup(
+    model: str,
+    board_rev: str | None = None,
+    settings: Settings = Depends(get_settings),
+) -> FirmwareRelease:
+    platform_code = resolve_platform_code(model, board_rev)
+    if platform_code is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No platform mapping found for model '{model}'",
+        )
+    try:
+        return get_firmware_catalog(settings).get_latest(platform_code)
+    except FirmwareCatalogError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@app.get(
+    "/controllers/{controller_id}/inventory/aps/{mac}/firmware",
+    response_model=ApFirmwareStatus,
+    tags=["firmware"],
+)
+def controller_ap_firmware_status(
+    controller_id: str,
+    mac: str,
+    store: ControllerStore = Depends(get_controller_store),
+    settings: Settings = Depends(get_settings),
+) -> ApFirmwareStatus:
+    client = None
+    close_settings = None
+    try:
+        client, close_settings = _client_for_controller(controller_id, store)
+        snapshot = client.get_device_config_by_mac(mac)
+        model = str(snapshot.get("model") or "Unknown")
+        board_rev = snapshot.get("board_rev")
+        platform_code = resolve_platform_code(model, str(board_rev) if board_rev else None)
+        installed = str(snapshot.get("version") or snapshot.get("fw_version") or "unknown")
+        status_payload = ApFirmwareStatus(
+            mac=mac,
+            name=str(snapshot.get("name") or snapshot.get("hostname") or mac),
+            model=model,
+            platform_code=platform_code,
+            installed_firmware=installed,
+        )
+        if platform_code is None:
+            status_payload.lookup_error = f"No platform mapping for model '{model}'"
+            return status_payload
+        catalog = get_firmware_catalog(settings)
+        try:
+            release = catalog.get_latest(platform_code)
+            status_payload.latest_firmware = release.version
+            status_payload.download_url = release.download_url
+            status_payload.is_stale = compare_firmware(installed, release.version) < 0
+        except FirmwareCatalogError as exc:
+            status_payload.lookup_error = str(exc)
+            is_stale, target = catalog.is_stale(installed, platform_code)
+            status_payload.latest_firmware = target
+            status_payload.is_stale = is_stale
+        return status_payload
+    except UniFiError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    finally:
+        if client is not None:
+            _close_controller_client(client, close_settings)
+
+
+@app.get(
+    "/controllers/{controller_id}/firmware/inventory",
+    response_model=FirmwareInventoryResponse,
+    tags=["firmware"],
+)
+def controller_firmware_inventory(
+    controller_id: str,
+    store: ControllerStore = Depends(get_controller_store),
+    settings: Settings = Depends(get_settings),
+) -> FirmwareInventoryResponse:
+    client = None
+    close_settings = None
+    try:
+        client, close_settings = _client_for_controller(controller_id, store)
+        return build_firmware_inventory(
+            controller_id,
+            client.get_access_points(),
+            settings,
+            client.source,
+        )
+    except UniFiError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    finally:
+        if client is not None:
+            _close_controller_client(client, close_settings)
+
+
+@app.get(
+    "/controllers/{controller_id}/inventory/aps/ssh-access",
+    response_model=ApSshInventoryResponse,
+    tags=["inventory"],
+)
+def controller_ap_ssh_access(
+    controller_id: str,
+    store: ControllerStore = Depends(get_controller_store),
+    settings: Settings = Depends(get_settings),
+) -> ApSshInventoryResponse:
+    controller_settings = store.settings_for(controller_id)
+    client = None
+    close_settings = None
+    try:
+        client, close_settings = _client_for_controller(controller_id, store)
+        mgmt_raw = client.get_site_mgmt_settings()
+        return fetch_ap_ssh_inventory(
+            controller_id,
+            controller_settings.unifi_site,
+            client.source,
+            client.get_access_points(),
+            mgmt_raw,
+            settings,
+        )
+    except UniFiError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    finally:
+        if client is not None:
+            _close_controller_client(client, close_settings)
+
+
+@app.get(
+    "/controllers/{controller_id}/inventory/aps/ssh-access/status",
+    response_model=ApSshAccessStatus,
+    tags=["inventory"],
+)
+def controller_ap_ssh_access_status(
+    controller_id: str,
+    store: ControllerStore = Depends(get_controller_store),
+    settings: Settings = Depends(get_settings),
+) -> ApSshAccessStatus:
+    controller_settings = store.settings_for(controller_id)
+    client = None
+    close_settings = None
+    try:
+        client, close_settings = _client_for_controller(controller_id, store)
+        mgmt_raw = client.get_site_mgmt_settings()
+        return fetch_ap_ssh_status_from_mgmt(
+            controller_id,
+            controller_settings.unifi_site,
+            mgmt_raw,
+            settings,
+        )
+    except UniFiError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    finally:
+        if client is not None:
+            _close_controller_client(client, close_settings)
+
+
+@app.post(
+    "/firmware/upgrade-selected",
+    response_model=BulkFirmwareUpgradeResponse,
+    tags=["firmware"],
+)
+def firmware_upgrade_selected(
+    body: BulkFirmwareUpgradeRequest,
+    settings: Settings = Depends(get_settings),
+    store: ControllerStore = Depends(get_controller_store),
+) -> BulkFirmwareUpgradeResponse:
+    default_client = getattr(app.state, "unifi_client", None)
+    return upgrade_access_points(
+        body.controller_id,
+        body.macs,
+        store,
+        settings,
+        action_store,
+        body.approved_by,
+        default_client=default_client,
+    )
+
+
+@app.get("/firmware/auto-upgrade/status", response_model=AutoUpgradeStatus, tags=["firmware"])
+def firmware_auto_upgrade_status(settings: Settings = Depends(get_settings)) -> AutoUpgradeStatus:
+    return auto_upgrade_service.status(settings)
+
+
+@app.post("/firmware/auto-upgrade/mode", response_model=AutoUpgradeStatus, tags=["firmware"])
+async def firmware_auto_upgrade_mode(
+    body: AutoUpgradeModeRequest,
+    settings: Settings = Depends(get_settings),
+) -> AutoUpgradeStatus:
+    status_payload = auto_upgrade_service.set_enabled(settings, body.enabled)
+    if body.enabled:
+        await auto_upgrade_service.start(settings)
+    else:
+        await auto_upgrade_service.stop()
+    return status_payload
+
+
+@app.post("/firmware/auto-upgrade/run", response_model=BulkFirmwareUpgradeResponse, tags=["firmware"])
+def firmware_auto_upgrade_run(
+    settings: Settings = Depends(get_settings),
+    store: ControllerStore = Depends(get_controller_store),
+) -> BulkFirmwareUpgradeResponse:
+    result = auto_upgrade_service.run_once(store, settings, action_store)
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No access points with available firmware upgrades were found",
+        )
+    return result
 
 
 @app.get("/inventory/clients", response_model=InventoryResponse, tags=["inventory"])

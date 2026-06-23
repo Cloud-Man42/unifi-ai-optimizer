@@ -13,6 +13,7 @@ htmlcov/
 *.log
 storage/*
 !storage/.gitkeep
+storage/controllers.json
 certs/
 *.pem
 *.key

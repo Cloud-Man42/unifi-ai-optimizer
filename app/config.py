@@ -45,6 +45,28 @@ class Settings(BaseSettings):
         default="7.0.23", alias="OPTIMIZER_STALE_FIRMWARE_BASELINE"
     )
 
+    firmware_cache_dir: Path = Field(
+        default=Path("storage/firmware_cache"), alias="FIRMWARE_CACHE_DIR"
+    )
+    firmware_channel: str = Field(default="release", alias="FIRMWARE_CHANNEL")
+    firmware_catalog_ttl_seconds: int = Field(
+        default=3600, alias="FIRMWARE_CATALOG_TTL_SECONDS", ge=60
+    )
+    firmware_upgrade_timeout_seconds: int = Field(
+        default=600, alias="FIRMWARE_UPGRADE_TIMEOUT_SECONDS", ge=30
+    )
+    firmware_upgrade_poll_seconds: int = Field(
+        default=15, alias="FIRMWARE_UPGRADE_POLL_SECONDS", ge=5
+    )
+
+    auto_upgrade_enabled: bool = Field(default=False, alias="AUTO_UPGRADE_ENABLED")
+    auto_upgrade_interval_seconds: int = Field(
+        default=3600, alias="AUTO_UPGRADE_INTERVAL_SECONDS", ge=300
+    )
+    auto_upgrade_state_path: Path = Field(
+        default=Path("storage/auto_upgrade.json"), alias="AUTO_UPGRADE_STATE_PATH"
+    )
+
     actions_enabled: bool = Field(default=False, alias="ACTIONS_ENABLED")
     actions_require_approval: bool = Field(default=True, alias="ACTIONS_REQUIRE_APPROVAL")
 
@@ -81,6 +103,11 @@ class Settings(BaseSettings):
         default=Path("storage/monitoring_history.json"), alias="MONITORING_HISTORY_PATH"
     )
     monitoring_max_samples: int = Field(default=120, alias="MONITORING_MAX_SAMPLES", ge=10)
+
+    credentials_view_enabled: bool = Field(default=False, alias="CREDENTIALS_VIEW_ENABLED")
+    ap_ssh_state_path: Path = Field(
+        default=Path("storage/ap_ssh_state.json"), alias="AP_SSH_STATE_PATH"
+    )
 
 
 @lru_cache

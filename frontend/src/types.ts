@@ -67,6 +67,117 @@ export interface InventoryResponse<T = unknown> {
   items: T[];
 }
 
+export interface AccessPoint {
+  mac: string;
+  name: string;
+  model: string;
+  state: "connected" | "disconnected" | "offline" | "unknown";
+  firmware: string;
+  platform_code?: string | null;
+  client_count: number;
+}
+
+export type FirmwareUpgradeState =
+  | "up_to_date"
+  | "upgrade_available"
+  | "offline"
+  | "unknown_model"
+  | "unsupported";
+
+export interface ApFirmwareInventoryItem {
+  mac: string;
+  name: string;
+  model: string;
+  state: AccessPoint["state"];
+  platform_code?: string | null;
+  installed_firmware: string;
+  ip?: string | null;
+  latest_firmware?: string | null;
+  download_url?: string | null;
+  is_stale: boolean;
+  lookup_error?: string | null;
+  upgrade_state: FirmwareUpgradeState;
+  can_upgrade: boolean;
+}
+
+export interface FirmwareInventoryResponse {
+  controller_id: string;
+  source: "mock" | "live";
+  items: ApFirmwareInventoryItem[];
+  upgrade_available_count: number;
+}
+
+export interface BulkFirmwareUpgradeResponse {
+  controller_id: string;
+  requested: number;
+  succeeded: number;
+  failed: number;
+  results: Array<{
+    mac: string;
+    name: string;
+    status: string;
+    message: string;
+    proposal_id?: string | null;
+  }>;
+}
+
+export interface AutoUpgradeStatus {
+  enabled: boolean;
+  active: boolean;
+  interval_seconds: number;
+  actions_enabled: boolean;
+  last_run_at?: string | null;
+  next_run_at?: string | null;
+  last_result?: BulkFirmwareUpgradeResponse | null;
+  last_error?: string | null;
+}
+
+export interface SiteSshCredentials {
+  ssh_enabled: boolean;
+  password_auth_enabled: boolean;
+  username?: string | null;
+  password?: string | null;
+  password_available: boolean;
+  password_hash?: string | null;
+  fetched_at: string;
+  lookup_error?: string | null;
+}
+
+export interface ApSshAccessItem {
+  mac: string;
+  name: string;
+  model: string;
+  state: AccessPoint["state"];
+  ip?: string | null;
+  ssh_username?: string | null;
+  ssh_password?: string | null;
+  password_available: boolean;
+  ssh_enabled: boolean;
+}
+
+export interface ApSshInventoryResponse {
+  controller_id: string;
+  site: string;
+  source: "mock" | "live";
+  credentials_view_enabled: boolean;
+  site_credentials: SiteSshCredentials;
+  items: ApSshAccessItem[];
+  password_changed_since_last: boolean;
+}
+
+export interface ApSshAccessStatus {
+  controller_id: string;
+  site: string;
+  credentials_view_enabled: boolean;
+  ssh_enabled: boolean;
+  password_available: boolean;
+  password_changed_since_last: boolean;
+  username?: string | null;
+  last_fetch_at?: string | null;
+  password_hash_present: boolean;
+  lookup_error?: string | null;
+}
+
 export interface MultiControllerAnalysis {
   analyzed_at: string;
   controllers: Record<string, AnalysisResult>;

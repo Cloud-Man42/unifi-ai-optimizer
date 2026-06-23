@@ -404,6 +404,82 @@ label {
   color: var(--text-soft);
 }
 
+.firmware-panel-header {
+  align-items: flex-start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+}
+
+.firmware-panel-header h2 {
+  margin: 0;
+}
+
+.firmware-panel-header p {
+  color: var(--text-soft);
+  margin: 0.35rem 0 0;
+}
+
+.firmware-panel-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.auto-upgrade-toggle {
+  align-items: center;
+  color: var(--text-soft);
+  display: inline-flex;
+  font-weight: 500;
+  gap: 0.5rem;
+}
+
+.badge.firmware-up_to_date {
+  background: var(--success-soft);
+  box-shadow: inset 0 0 0 1px rgb(74 222 128 / 25%);
+  color: #86efac;
+}
+
+.badge.firmware-upgrade_available {
+  background: rgb(251 191 36 / 15%);
+  box-shadow: inset 0 0 0 1px rgb(251 191 36 / 30%);
+  color: #fcd34d;
+}
+
+.badge.firmware-offline,
+.badge.firmware-unknown_model,
+.badge.firmware-unsupported {
+  background: rgb(51 65 85 / 35%);
+  box-shadow: inset 0 0 0 1px rgb(100 116 139 / 25%);
+  color: var(--text-soft);
+}
+
+.inventory-table tr.upgrade-available {
+  background: rgb(251 191 36 / 6%);
+}
+
+.ssh-site-summary {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  margin-bottom: 1rem;
+}
+
+.ssh-password-field {
+  align-items: center;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.ssh-password-field code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 form {
   display: grid;
   gap: 1rem;
@@ -733,6 +809,38 @@ form {
 
 .monitor-metric.critical strong {
   color: var(--danger);
+}
+
+.inventory-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.inventory-table th,
+.inventory-table td {
+  padding: 0.65rem 0.75rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  text-align: left;
+}
+
+.inventory-table th {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.notice.warning {
+  color: #f5c451;
+}
+
+.firmware-evidence {
+  color: var(--muted);
+  font-size: 0.92rem;
 }
 
 .monitoring-table-wrap {

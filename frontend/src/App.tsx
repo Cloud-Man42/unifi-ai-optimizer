@@ -1,9 +1,26 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 
 import { ApiClient, ApiError } from "./apiClient";
+import { actionTypeForRule, canProposeAction } from "./actionTypes";
+import { FirmwareInventoryPanel } from "./components/FirmwareInventoryPanel";
 import { AIWatchPanel } from "./components/AIWatchPanel";
 import { MonitoringPanel } from "./components/MonitoringPanel";
-import type { AIExplanation, ActionProposal, AnalysisResult, Controller, ControllerAIWatchResponse, ControllerCreateRequest, ControllerMonitoringResponse, InventoryResponse, Recommendation } from "./types";
+import type {
+  AccessPoint,
+  ApFirmwareInventoryItem,
+  ApSshAccessStatus,
+  ApSshInventoryResponse,
+  AutoUpgradeStatus,
+  AIExplanation,
+  ActionProposal,
+  AnalysisResult,
+  Controller,
+  ControllerAIWatchResponse,
+  ControllerCreateRequest,
+  ControllerMonitoringResponse,
+  InventoryResponse,
+  Recommendation
+} from "./types";
 
 interface AppProps {
   client?: ApiClient;
@@ -135,7 +152,39 @@ const text = {
   aiWatchStatusUnknown: "Unknown",
   aiWatchConfigTrend: "Monitoring trend",
   aiWatchConfigRules: "Rule findings",
-  aiWatchConfigTrigger: "Evaluate when"
+  aiWatchConfigTrigger: "Evaluate when",
+  apInventoryTitle: "Access point inventory",
+  apInventorySubtitle: "Model and firmware versions detected from the controller.",
+  apModel: "Model",
+  apFirmware: "Firmware",
+  apPlatform: "Platform",
+  apState: "State",
+  firmwareStatus: "Firmware status",
+  latestFirmware: "Latest",
+  selectAllUpgradable: "Select all upgradable access points",
+  upgradeSelected: "Upgrade selected",
+  upgradeAp: "Upgrade",
+  autoUpgradeMode: "Auto upgrade mode",
+  autoUpgradeHelp:
+    "Select access points below or enable auto upgrade to keep firmware current during maintenance windows.",
+  autoUpgradeActive: "Auto upgrade is active and upgrades one eligible AP per controller per cycle.",
+  autoUpgradeRequiresActions: "Firmware upgrades require ACTIONS_ENABLED=true on the server.",
+  apIp: "IP",
+  sshUser: "SSH user",
+  sshPassword: "SSH password",
+  showPassword: "Show password",
+  hidePassword: "Hide password",
+  copyPassword: "Copy password",
+  sshSiteWideHelp:
+    "SSH credentials are shared for all access points on the same WLC site (Device Authentication).",
+  sshPasswordChanged:
+    "SSH password has changed on the WLC since the last check. Refresh or verify in UniFi Device Authentication.",
+  sshPasswordUnavailable:
+    "The WLC API did not return a device SSH password. Check Device Authentication in the UniFi UI.",
+  sshCredentialsDisabled:
+    "SSH credential viewing is disabled. Set CREDENTIALS_VIEW_ENABLED=true on the server.",
+  firmwareUpgradeWarning:
+    "This will reboot the access point during the upgrade. Schedule during a maintenance window."
 };
 
 type AppText = typeof text;
@@ -143,7 +192,11 @@ type AppText = typeof text;
 export function App({ client = new ApiClient() }: AppProps) {
   const [controllers, setControllers] = useState<Controller[]>([]);
   const [selectedId, setSelectedId] = useState("default");
-  const [inventory, setInventory] = useState<InventoryResponse | null>(null);
+  const [inventory, setInventory] = useState<InventoryResponse<AccessPoint> | null>(null);
+  const [firmwareInventory, setFirmwareInventory] = useState<ApFirmwareInventoryItem[]>([]);
+  const [sshAccess, setSshAccess] = useState<ApSshInventoryResponse | null>(null);
+  const [sshStatus, setSshStatus] = useState<ApSshAccessStatus | null>(null);
+  const [autoUpgrade, setAutoUpgrade] = useState<AutoUpgradeStatus | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [form, setForm] = useState<ControllerCreateRequest>(defaultForm);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -167,6 +220,40 @@ export function App({ client = new ApiClient() }: AppProps) {
   const avgChannelUtil = monitoring?.latest?.avg_channel_util_pct ?? null;
   const maxChannelUtil = monitoring?.latest?.max_channel_util_pct ?? null;
   const aiQualityScore = aiWatch?.latest?.quality_score ?? null;
+  const actionsEnabled = autoUpgrade?.actions_enabled ?? false;
+
+  async function refreshSshAccess(controllerId = selectedId) {
+    try {
+      const status = await client.getApSshAccessStatus(controllerId);
+      setSshStatus(status);
+      if (status.credentials_view_enabled) {
+        const access = await client.getApSshAccess(controllerId);
+        setSshAccess(access);
+      } else {
+        setSshAccess(null);
+      }
+    } catch {
+      setSshStatus(null);
+      setSshAccess(null);
+    }
+  }
+
+  async function refreshFirmwareInventory(controllerId = selectedId) {
+    try {
+      const [inventoryResult, autoUpgradeStatus] = await Promise.all([
+        client.getControllerFirmwareInventory(controllerId),
+        client.getAutoUpgradeStatus()
+      ]);
+      setFirmwareInventory(inventoryResult.items);
+      setAutoUpgrade(autoUpgradeStatus);
+      await refreshSshAccess(controllerId);
+    } catch {
+      setFirmwareInventory([]);
+      setAutoUpgrade(null);
+      setSshAccess(null);
+      setSshStatus(null);
+    }
+  }
 
   async function refreshAIWatch(controllerId = selectedId) {
     try {
@@ -199,22 +286,39 @@ export function App({ client = new ApiClient() }: AppProps) {
     setError(null);
     setMessage(null);
     try {
-      const [aps, recommendationsResult, monitoringResult, aiWatchResult] = await Promise.all([
+      const [aps, recommendationsResult, monitoringResult, aiWatchResult, firmwareResult, autoUpgradeStatus, sshStatusResult] =
+        await Promise.all([
         client.getControllerAccessPoints(controllerId),
         client.analyzeController(controllerId),
         client.getControllerMonitoring(controllerId),
-        client.getControllerAIWatch(controllerId)
+        client.getControllerAIWatch(controllerId),
+        client.getControllerFirmwareInventory(controllerId),
+        client.getAutoUpgradeStatus(),
+        client.getApSshAccessStatus(controllerId)
       ]);
       setInventory(aps);
       setAnalysis(recommendationsResult);
       setMonitoring(monitoringResult);
       setAiWatch(aiWatchResult);
+      setFirmwareInventory(firmwareResult.items);
+      setAutoUpgrade(autoUpgradeStatus);
+      setSshStatus(sshStatusResult);
+      if (sshStatusResult.credentials_view_enabled) {
+        const access = await client.getApSshAccess(controllerId);
+        setSshAccess(access);
+      } else {
+        setSshAccess(null);
+      }
     } catch (err) {
       setError(formatError(err, text.unknownError));
       setInventory(null);
       setAnalysis(null);
       setMonitoring(null);
       setAiWatch(null);
+      setFirmwareInventory([]);
+      setAutoUpgrade(null);
+      setSshAccess(null);
+      setSshStatus(null);
     } finally {
       setIsLoading(false);
     }
@@ -311,7 +415,12 @@ export function App({ client = new ApiClient() }: AppProps) {
     setError(null);
     setMessage(null);
     try {
-      const proposal = await client.proposeAction(recommendation.id, selectedId);
+      const proposal = await client.proposeAction(
+        recommendation.id,
+        selectedId,
+        recommendation.rule_id,
+        recommendation.evidence
+      );
       setProposals((current) => ({ ...current, [recommendation.id]: proposal }));
       setMessage(text.proposalCreated);
     } catch (err) {
@@ -462,6 +571,48 @@ export function App({ client = new ApiClient() }: AppProps) {
           tone={aiQualityTone(aiWatch?.latest?.overall_status)}
         />
       </section>
+
+      {firmwareInventory.length > 0 ? (
+        <FirmwareInventoryPanel
+          client={client}
+          controllerId={selectedId}
+          items={firmwareInventory}
+          autoUpgrade={autoUpgrade}
+          sshAccess={sshAccess}
+          sshStatus={sshStatus}
+          actionsEnabled={actionsEnabled}
+          onInventoryRefresh={() => refreshFirmwareInventory(selectedId)}
+          onAutoUpgradeChange={setAutoUpgrade}
+          text={{
+            apInventoryTitle: text.apInventoryTitle,
+            apInventorySubtitle: text.apInventorySubtitle,
+            apModel: text.apModel,
+            apFirmware: text.apFirmware,
+            apPlatform: text.apPlatform,
+            apState: text.apState,
+            apIp: text.apIp,
+            sshUser: text.sshUser,
+            sshPassword: text.sshPassword,
+            showPassword: text.showPassword,
+            hidePassword: text.hidePassword,
+            copyPassword: text.copyPassword,
+            firmwareStatus: text.firmwareStatus,
+            latestFirmware: text.latestFirmware,
+            selectAllUpgradable: text.selectAllUpgradable,
+            upgradeSelected: text.upgradeSelected,
+            upgradeAp: text.upgradeAp,
+            autoUpgradeMode: text.autoUpgradeMode,
+            autoUpgradeHelp: text.autoUpgradeHelp,
+            autoUpgradeActive: text.autoUpgradeActive,
+            autoUpgradeRequiresActions: text.autoUpgradeRequiresActions,
+            firmwareUpgradeWarning: text.firmwareUpgradeWarning,
+            sshSiteWideHelp: text.sshSiteWideHelp,
+            sshPasswordChanged: text.sshPasswordChanged,
+            sshPasswordUnavailable: text.sshPasswordUnavailable,
+            sshCredentialsDisabled: text.sshCredentialsDisabled
+          }}
+        />
+      ) : null}
 
       <section className="workbench">
         <section className="card step-card" aria-label={text.chooseWlcTitle}>
@@ -684,6 +835,7 @@ export function App({ client = new ApiClient() }: AppProps) {
                 onExplain={() => void explainRecommendation(recommendation)}
                 onPropose={() => void proposeRecommendation(recommendation)}
                 onRollback={() => void rollbackRecommendation(recommendation)}
+                canPropose={canProposeAction(recommendation)}
               />
             ))}
           </ul>
@@ -726,7 +878,8 @@ function RecommendationCard({
   onExecute,
   onExplain,
   onPropose,
-  onRollback
+  onRollback,
+  canPropose
 }: {
   recommendation: Recommendation;
   proposal?: ActionProposal;
@@ -739,7 +892,11 @@ function RecommendationCard({
   onExplain: () => void;
   onPropose: () => void;
   onRollback: () => void;
+  canPropose: boolean;
 }) {
+  const installedFirmware = recommendation.evidence.installed_firmware ?? recommendation.evidence.firmware;
+  const latestFirmware = recommendation.evidence.latest_firmware;
+  const model = recommendation.evidence.model;
   return (
     <li className={`recommendation ${recommendation.severity}`}>
       <div className="recommendation-top">
@@ -748,6 +905,16 @@ function RecommendationCard({
       </div>
       <h3>{recommendation.finding}</h3>
       <p className="affected">{text.affects}: {recommendation.affected_device}</p>
+      {recommendation.rule_id === "stale_firmware" && (model || installedFirmware || latestFirmware) ? (
+        <p className="firmware-evidence">
+          {model ? `${text.apModel}: ${String(model)}. ` : ""}
+          {installedFirmware ? `${text.apFirmware}: ${String(installedFirmware)}. ` : ""}
+          {latestFirmware ? `Latest: ${String(latestFirmware)}.` : ""}
+        </p>
+      ) : null}
+      {recommendation.rule_id === "stale_firmware" ? (
+        <p className="notice warning">{text.firmwareUpgradeWarning}</p>
+      ) : null}
       <div className="recommendation-grid">
         <div>
           <h4>{text.why}</h4>
@@ -771,7 +938,7 @@ function RecommendationCard({
         <button type="button" onClick={onExplain} disabled={isAiLoading}>
           {isAiLoading ? text.aiExplaining : text.aiExplain}
         </button>
-        {!proposal ? (
+        {!proposal && canPropose ? (
           <button type="button" onClick={onPropose}>
             {text.proposeAction}
           </button>

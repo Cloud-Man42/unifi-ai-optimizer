@@ -22,6 +22,8 @@ MOCK_ACCESS_POINTS: list[AccessPoint] = [
         model="U6-Pro",
         state=DeviceState.CONNECTED,
         firmware="7.0.80",
+        platform_code="UAP6",
+        ip="10.250.0.101",
         client_count=18,
         uptime_seconds=864000,
         health_score=92.0,
@@ -52,6 +54,8 @@ MOCK_ACCESS_POINTS: list[AccessPoint] = [
         model="U6-LR",
         state=DeviceState.CONNECTED,
         firmware="7.0.80",
+        platform_code="UAP6",
+        ip="10.250.0.102",
         client_count=38,
         uptime_seconds=720000,
         health_score=68.0,
@@ -83,6 +87,8 @@ MOCK_ACCESS_POINTS: list[AccessPoint] = [
         model="U6-Mesh",
         state=DeviceState.CONNECTED,
         firmware="6.5.55",
+        platform_code="UAM6",
+        ip="10.250.0.103",
         client_count=22,
         uptime_seconds=500000,
         health_score=75.0,
@@ -113,6 +119,8 @@ MOCK_ACCESS_POINTS: list[AccessPoint] = [
         model="U6-Pro",
         state=DeviceState.CONNECTED,
         firmware="7.0.80",
+        platform_code="UAP6",
+        ip="10.250.0.104",
         client_count=12,
         uptime_seconds=900000,
         health_score=88.0,
@@ -144,6 +152,8 @@ MOCK_ACCESS_POINTS: list[AccessPoint] = [
         model="UAP-AC-Pro",
         state=DeviceState.OFFLINE,
         firmware="6.5.55",
+        platform_code="U7PG2",
+        ip=None,
         client_count=0,
         uptime_seconds=0,
         health_score=0.0,
@@ -406,6 +416,23 @@ MOCK_ALARMS: list[NetworkAlarm] = [
 MOCK_SITES: list[dict[str, str]] = [
     {"name": "default", "desc": "Default Site", "_id": "default"},
 ]
+
+MOCK_MGMT_SETTINGS: dict[str, object] = {
+    "_id": "mock-mgmt-1",
+    "key": "mgmt",
+    "site_id": "default",
+    "x_ssh_enabled": True,
+    "x_ssh_auth_password_enabled": True,
+    "x_ssh_username": "ubnt",
+    "x_ssh_password": "mock-device-ssh-password",
+    "x_ssh_sha512passwd": (
+        "$6$mockhash$abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUV"
+    ),
+}
+
+
+def get_mock_site_mgmt_settings() -> dict[str, object]:
+    return dict(MOCK_MGMT_SETTINGS)
 
 
 def get_mock_access_points() -> list[AccessPoint]:

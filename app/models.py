@@ -43,10 +43,137 @@ class AccessPoint(BaseModel):
     model: str
     state: DeviceState
     firmware: str
+    platform_code: str | None = None
+    ip: str | None = None
     client_count: int = 0
     uptime_seconds: int | None = None
     health_score: float | None = None
     radios: list[RadioStats] = Field(default_factory=list)
+
+
+class SiteSshCredentials(BaseModel):
+    ssh_enabled: bool = False
+    password_auth_enabled: bool = False
+    username: str | None = None
+    password: str | None = None
+    password_available: bool = False
+    password_hash: str | None = None
+    fetched_at: datetime = Field(default_factory=lambda: datetime.now())
+    lookup_error: str | None = None
+
+
+class ApSshAccessItem(BaseModel):
+    mac: str
+    name: str
+    model: str
+    state: DeviceState
+    ip: str | None = None
+    ssh_username: str | None = None
+    ssh_password: str | None = None
+    password_available: bool = False
+    ssh_enabled: bool = False
+
+
+class ApSshInventoryResponse(BaseModel):
+    controller_id: str
+    site: str
+    source: str
+    credentials_view_enabled: bool
+    site_credentials: SiteSshCredentials
+    items: list[ApSshAccessItem]
+    password_changed_since_last: bool = False
+
+
+class ApSshAccessStatus(BaseModel):
+    controller_id: str
+    site: str
+    credentials_view_enabled: bool
+    ssh_enabled: bool = False
+    password_available: bool = False
+    password_changed_since_last: bool = False
+    username: str | None = None
+    last_fetch_at: datetime | None = None
+    password_hash_present: bool = False
+    lookup_error: str | None = None
+
+
+class FirmwareRelease(BaseModel):
+    platform: str
+    version: str
+    download_url: str
+    channel: str = "release"
+    fetched_at: datetime = Field(default_factory=lambda: datetime.now())
+
+
+class ApFirmwareStatus(BaseModel):
+    mac: str
+    name: str
+    model: str
+    platform_code: str | None = None
+    installed_firmware: str
+    ip: str | None = None
+    latest_firmware: str | None = None
+    download_url: str | None = None
+    is_stale: bool = False
+    lookup_error: str | None = None
+
+
+class FirmwareUpgradeState(str, Enum):
+    UP_TO_DATE = "up_to_date"
+    UPGRADE_AVAILABLE = "upgrade_available"
+    OFFLINE = "offline"
+    UNKNOWN_MODEL = "unknown_model"
+    UNSUPPORTED = "unsupported"
+
+
+class ApFirmwareInventoryItem(ApFirmwareStatus):
+    state: DeviceState
+    upgrade_state: FirmwareUpgradeState
+    can_upgrade: bool = False
+
+
+class FirmwareInventoryResponse(BaseModel):
+    controller_id: str
+    source: str
+    items: list[ApFirmwareInventoryItem]
+    upgrade_available_count: int = 0
+
+
+class BulkFirmwareUpgradeRequest(BaseModel):
+    controller_id: str = "default"
+    macs: list[str] = Field(min_length=1)
+    approved_by: str = "web-ui"
+
+
+class FirmwareUpgradeItemResult(BaseModel):
+    mac: str
+    name: str
+    status: str
+    message: str
+    proposal_id: str | None = None
+
+
+class BulkFirmwareUpgradeResponse(BaseModel):
+    controller_id: str
+    requested: int
+    succeeded: int
+    failed: int
+    results: list[FirmwareUpgradeItemResult]
+
+
+class AutoUpgradeModeRequest(BaseModel):
+    enabled: bool
+
+
+class AutoUpgradeStatus(BaseModel):
+    enabled: bool
+    active: bool
+    interval_seconds: int
+    actions_enabled: bool
+    last_run_at: datetime | None = None
+    next_run_at: datetime | None = None
+    last_result: BulkFirmwareUpgradeResponse | None = None
+    last_error: str | None = None
 
 
 class Client(BaseModel):

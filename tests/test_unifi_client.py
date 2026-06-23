@@ -5,6 +5,7 @@ import pytest
 
 from app.config import Settings
 from app.models import DeviceState
+from app.firmware_utils import compare_firmware
 from app.unifi_client import (
     LegacyUniFiClient,
     MockUniFiClient,
@@ -12,7 +13,6 @@ from app.unifi_client import (
     UniFiConnectionError,
     UniFiError,
     _normalize_event,
-    compare_firmware,
     create_unifi_client,
 )
 
@@ -30,15 +30,18 @@ class FakeResponse:
 
 
 class FakeHttpClient:
-    def __init__(self, response: FakeResponse | Exception) -> None:
-        self.response = response
+    def __init__(self, *responses: FakeResponse | Exception) -> None:
+        if not responses:
+            raise ValueError("At least one response is required")
+        self.responses = list(responses)
         self.requests: list[tuple[str, str]] = []
 
     def request(self, method: str, path: str, **_kwargs):
         self.requests.append((method, path))
-        if isinstance(self.response, Exception):
-            raise self.response
-        return self.response
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
 
     def get(self, path: str):
         return self.request("GET", path)
@@ -132,6 +135,7 @@ def test_get_access_points_normalizes_and_filters_non_ap_devices(monkeypatch):
                 "model": "U6-Pro",
                 "state": 1,
                 "version": "7.0.80",
+                "ip": "10.250.0.50",
                 "num_sta": 4,
                 "radio_table": [
                     {
@@ -156,6 +160,8 @@ def test_get_access_points_normalizes_and_filters_non_ap_devices(monkeypatch):
     assert len(aps) == 1
     assert aps[0].name == "AP-Test"
     assert aps[0].state == DeviceState.CONNECTED
+    assert aps[0].platform_code == "UAP6"
+    assert aps[0].ip == "10.250.0.50"
     assert aps[0].radios[0].channel == 6
 
 
@@ -244,3 +250,72 @@ def test_get_access_points_uses_radio_table_stats_for_utilization(monkeypatch):
     assert aps[0].radios[0].utilization_pct == 10.0
     assert aps[0].radios[1].utilization_pct == 13.0
     assert aps[0].radios[0].band == "5 GHz"
+
+
+def test_upgrade_device_external_posts_devmgr_payload(monkeypatch):
+    client = LegacyUniFiClient(Settings(UNIFI_MOCK_MODE=False, UNIFI_SITE="default"))
+    fake = FakeHttpClient(FakeResponse(200, {"meta": {"rc": "ok"}, "data": []}))
+    monkeypatch.setattr(client, "_ensure_client", lambda: fake)
+
+    result = client.upgrade_device_external(
+        "aa:bb:cc:11:22:03",
+        "https://fw-download.ubnt.com/data/unifi-firmware/test.bin",
+    )
+
+    assert result["meta"]["rc"] == "ok"
+    assert fake.requests == [
+        (
+            "POST",
+            "s/default/cmd/devmgr",
+        )
+    ]
+
+
+def test_mock_upgrade_device_external_returns_ok():
+    client = MockUniFiClient(Settings(UNIFI_MOCK_MODE=True))
+    result = client.upgrade_device_external("aa:bb:cc:11:22:03", "https://example.test/fw.bin")
+    assert result["result"] == "ok"
+    assert result["mock"] is True
+
+
+def test_mock_get_site_mgmt_settings_returns_ssh_fields():
+    client = MockUniFiClient(Settings(UNIFI_MOCK_MODE=True))
+    mgmt = client.get_site_mgmt_settings()
+
+    assert mgmt["x_ssh_username"] == "ubnt"
+    assert mgmt["x_ssh_password"] == "mock-device-ssh-password"
+
+
+def test_get_site_mgmt_settings_fetches_mgmt_detail(monkeypatch):
+    list_payload = {
+        "data": [
+            {"_id": "mgmt-1", "key": "mgmt"},
+            {"_id": "other-1", "key": "other"},
+        ]
+    }
+    detail_payload = {
+        "data": [
+            {
+                "_id": "mgmt-1",
+                "key": "mgmt",
+                "x_ssh_enabled": True,
+                "x_ssh_username": "admin",
+                "x_ssh_password": "secret-pass",
+                "x_ssh_sha512passwd": "hash123",
+            }
+        ]
+    }
+    client = LegacyUniFiClient(Settings(UNIFI_MOCK_MODE=False, UNIFI_SITE="default"))
+    responses = [
+        FakeResponse(200, list_payload),
+        FakeResponse(200, detail_payload),
+    ]
+    fake = FakeHttpClient(*responses)
+    monkeypatch.setattr(client, "_ensure_client", lambda: fake)
+
+    mgmt = client.get_site_mgmt_settings()
+
+    assert mgmt["x_ssh_username"] == "admin"
+    assert mgmt["x_ssh_password"] == "secret-pass"
+    assert fake.requests[0] == ("GET", "s/default/rest/setting")
+    assert fake.requests[1] == ("GET", "s/default/rest/setting/mgmt/mgmt-1")
